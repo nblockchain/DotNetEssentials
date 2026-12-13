@@ -3,6 +3,8 @@ on: [push, pull_request]
 
 jobs:
   build-deploy:
+    permissions:
+      contents: read
     env:
       BASE_VERSION: 1.6.1
     runs-on: windows-2022
@@ -45,6 +47,7 @@ jobs:
         dotnet-version: '3.1.426'
 
     - name: Build and Package
+      id: pack
       run: |
         dotnet tool install --global Cake.Tool
 
@@ -53,16 +56,36 @@ jobs:
           $env:NUGET_VERSION = .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx --output-version $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+        "package=output/DotNetEssentials.$env:NUGET_VERSION.nupkg" >> $env:GITHUB_OUTPUT
         dotnet cake
 
-    - name: Upload master prerelease
-      if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !github.event.deleted
-      env:
-        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-      run: .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx $env:NUGET_API_KEY
+    - name: Save package for publishing
+      if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')
+      uses: actions/upload-artifact@v4
+      with:
+        name: nuget-package
+        path: ${{ steps.pack.outputs.package }}
+        if-no-files-found: error
 
-    - name: Upload tagged release
-      if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+  publish:
+    needs: build-deploy
+    if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    # Match the environment in nuget.org's Trusted Publishing policy for ci.yml.
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: nuget-package
+        path: packages
+    - name: Log in to NuGet with GitHub OIDC
+      uses: NuGet/login@v1
+      id: login
+      with:
+        user: ${{ vars.NUGET_USER }}
+    - name: Publish package to nuget.org
       env:
-        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-      run: dotnet nuget push "./output/DotNetEssentials.$env:NUGET_VERSION.nupkg" --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push packages/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
