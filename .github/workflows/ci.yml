@@ -7,6 +7,14 @@ jobs:
       BASE_VERSION: 1.6.1
     runs-on: windows-2022
     steps:
+    - name: Validate release tag and set package version
+      if: github.ref_type == 'tag'
+      run: |
+        if ($env:GITHUB_REF_NAME -cne $env:BASE_VERSION) {
+          throw "Release tag '$env:GITHUB_REF_NAME' must exactly match BASE_VERSION '$env:BASE_VERSION'."
+        }
+        "NUGET_VERSION=$env:BASE_VERSION" >> $env:GITHUB_ENV
+
     - uses: actions/checkout@v1
     - name: Install Android platforms for the library and samples
       run: |
@@ -40,10 +48,21 @@ jobs:
       run: |
         dotnet tool install --global Cake.Tool
 
-        git clone https://github.com/nblockchain/fsx
-        $env:NUGET_VERSION = `.\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx --output-version $env:BASE_VERSION`
+        if ($env:GITHUB_REF_TYPE -ne 'tag') {
+          git clone https://github.com/nblockchain/fsx
+          $env:NUGET_VERSION = .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx --output-version $env:BASE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         dotnet cake
 
-    - name: Upload
-      run: |
-        .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx ${{secrets.NUGET_API_KEY}}
+    - name: Upload master prerelease
+      if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !github.event.deleted
+      env:
+        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+      run: .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx $env:NUGET_API_KEY
+
+    - name: Upload tagged release
+      if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+      env:
+        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+      run: dotnet nuget push "./output/DotNetEssentials.$env:NUGET_VERSION.nupkg" --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json
