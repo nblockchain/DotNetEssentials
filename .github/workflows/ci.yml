@@ -8,6 +8,28 @@ jobs:
     runs-on: windows-2022
     steps:
     - uses: actions/checkout@v1
+    - name: Install Android platforms for the library and samples
+      run: |
+        $platforms = 26..30 | ForEach-Object { "platforms;android-$_" }
+        & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "--sdk_root=$env:ANDROID_HOME" --install @platforms
+
+    - name: Install Windows SDKs for the library and samples
+      run: |
+        $installers = [ordered]@{
+          '10.0.16299.0' = 'https://go.microsoft.com/fwlink/p/?linkid=864422'
+          '10.0.18362.0' = 'https://go.microsoft.com/fwlink/?linkid=2083338'
+        }
+        foreach ($version in $installers.Keys) {
+          $manifest = "${env:ProgramFiles(x86)}\Windows Kits\10\Extension SDKs\WindowsMobile\$version\SDKManifest.xml"
+          if (Test-Path $manifest) { continue }
+          $setup = "$env:RUNNER_TEMP\winsdk-$version.exe"
+          Invoke-WebRequest -Uri $installers[$version] -OutFile $setup
+          $install = Start-Process $setup -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -notin 0, 3010 -or !(Test-Path $manifest)) {
+            throw "Windows SDK $version did not install WindowsMobile (exit $($install.ExitCode))."
+          }
+        }
+
     - name: Build and Package
       run: |
         dotnet tool install --global Cake.Tool
