@@ -3,19 +3,89 @@ on: [push, pull_request]
 
 jobs:
   build-deploy:
+    permissions:
+      contents: read
     env:
       BASE_VERSION: 1.6.1
-    runs-on: windows-2019
+    runs-on: windows-2022
     steps:
+    - name: Validate release tag and set package version
+      if: github.ref_type == 'tag'
+      run: |
+        if ($env:GITHUB_REF_NAME -cne $env:BASE_VERSION) {
+          throw "Release tag '$env:GITHUB_REF_NAME' must exactly match BASE_VERSION '$env:BASE_VERSION'."
+        }
+        "NUGET_VERSION=$env:BASE_VERSION" >> $env:GITHUB_ENV
+
     - uses: actions/checkout@v1
+    - name: Install Android platforms for the library and samples
+      run: |
+        $platforms = 26..30 | ForEach-Object { "platforms;android-$_" }
+        & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "--sdk_root=$env:ANDROID_HOME" --install @platforms
+
+    - name: Install Windows SDKs for the library and samples
+      run: |
+        $installers = [ordered]@{
+          '10.0.16299.0' = 'https://go.microsoft.com/fwlink/p/?linkid=864422'
+          '10.0.18362.0' = 'https://go.microsoft.com/fwlink/?linkid=2083338'
+        }
+        foreach ($version in $installers.Keys) {
+          $manifest = "${env:ProgramFiles(x86)}\Windows Kits\10\Extension SDKs\WindowsMobile\$version\SDKManifest.xml"
+          if (Test-Path $manifest) { continue }
+          $setup = "$env:RUNNER_TEMP\winsdk-$version.exe"
+          Invoke-WebRequest -Uri $installers[$version] -OutFile $setup
+          $install = Start-Process $setup -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -notin 0, 3010 -or !(Test-Path $manifest)) {
+            throw "Windows SDK $version did not install WindowsMobile (exit $($install.ExitCode))."
+          }
+        }
+
+    # Tests.csproj targets netcoreapp3.1; newer runtimes do not satisfy its testhost.
+    - name: Install .NET Core 3.1 alongside the runner SDKs
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '3.1.426'
+
     - name: Build and Package
+      id: pack
       run: |
         dotnet tool install --global Cake.Tool
 
-        git clone https://github.com/nblockchain/fsx
-        $env:NUGET_VERSION = `.\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx --output-version $env:BASE_VERSION`
+        if ($env:GITHUB_REF_TYPE -ne 'tag') {
+          git clone https://github.com/nblockchain/fsx
+          $env:NUGET_VERSION = .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx --output-version $env:BASE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "package=output/DotNetEssentials.$env:NUGET_VERSION.nupkg" >> $env:GITHUB_OUTPUT
         dotnet cake
 
-    - name: Upload
-      run: |
-        .\fsx\Tools\fsi.bat fsx\Tools\nugetPush.fsx ${{secrets.NUGET_API_KEY}}
+    - name: Save package for publishing
+      if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')
+      uses: actions/upload-artifact@v4
+      with:
+        name: nuget-package
+        path: ${{ steps.pack.outputs.package }}
+        if-no-files-found: error
+
+  publish:
+    needs: build-deploy
+    if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    # Match the environment in nuget.org's Trusted Publishing policy for ci.yml.
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: nuget-package
+        path: packages
+    - name: Log in to NuGet with GitHub OIDC
+      uses: NuGet/login@v1
+      id: login
+      with:
+        user: ${{ vars.NUGET_USER }}
+    - name: Publish package to nuget.org
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push packages/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
