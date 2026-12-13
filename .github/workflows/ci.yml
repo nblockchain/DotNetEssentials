@@ -30,6 +30,12 @@ jobs:
           }
         }
 
+    # Tests.csproj targets netcoreapp3.1; newer runtimes do not satisfy its testhost.
+    - name: Install .NET Core 3.1 alongside the runner SDKs
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '3.1.426'
+
     - name: Build and Package
       run: |
         dotnet tool install --global Cake.Tool
