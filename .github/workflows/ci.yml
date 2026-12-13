@@ -6,7 +6,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BASE_VERSION: 1.6.2
+      BASE_VERSION: 1.6.3
     runs-on: windows-2022
     steps:
     - name: Validate release tag and set package version
